@@ -1078,8 +1078,33 @@ static irqreturn_t qcom_geni_serial_isr(int isr, void *dev)
 	struct tty_port *tport = &uport->state->port;
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
 
-	if (uport->suspended)
+	if (uport->suspended) {
+		/*
+		 * The serial core sets ->suspended in uart_suspend_port() before
+		 * it stops TX and RX, and this level-triggered interrupt stays
+		 * enabled until qcom_geni_serial_shutdown() disables it. Status
+		 * latched in that window must still be acknowledged: returning
+		 * without clearing it re-asserts the line at once, the storm
+		 * livelocks the CPU the interrupt targets, and the spurious
+		 * interrupt detector then disables the IRQ for good. Clear what
+		 * is latched and drop it; claim the interrupt only if something
+		 * was latched.
+		 */
+		uart_port_lock(uport);
+		m_irq_status = readl(uport->membase + SE_GENI_M_IRQ_STATUS);
+		s_irq_status = readl(uport->membase + SE_GENI_S_IRQ_STATUS);
+		dma_tx_status = readl(uport->membase + SE_DMA_TX_IRQ_STAT);
+		dma_rx_status = readl(uport->membase + SE_DMA_RX_IRQ_STAT);
+		writel(m_irq_status, uport->membase + SE_GENI_M_IRQ_CLEAR);
+		writel(s_irq_status, uport->membase + SE_GENI_S_IRQ_CLEAR);
+		writel(dma_tx_status, uport->membase + SE_DMA_TX_IRQ_CLR);
+		writel(dma_rx_status, uport->membase + SE_DMA_RX_IRQ_CLR);
+		uart_port_unlock(uport);
+
+		if (m_irq_status | s_irq_status | dma_tx_status | dma_rx_status)
+			return IRQ_HANDLED;
 		return IRQ_NONE;
+	}
 
 	uart_port_lock(uport);
 
