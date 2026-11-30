@@ -544,11 +544,23 @@ static int dpu_reg_dma_kick_off_wait(struct dpu_kms *dpu_kms, struct dpu_reg_dma
 	waited_us = ktime_us_delta(ktime_get(), start);
 
 	err = DPU_REG_READ(&rdma->db, REG_DMA_INTR_ERR_STATUS);
+	status = DPU_REG_READ(&rdma->db, REG_DMA_INTR_STATUS);
 
-	DRM_INFO("ctl%u: %u dwords from iova %#llx -> %s (status %#x err %#x after %d us)\n",
-		 ctl_index, dwords, rdma->buf.iova,
-		 ret ? "NO COMPLETION" : "complete",
-		 DPU_REG_READ(&rdma->db, REG_DMA_INTR_STATUS), err, (int)waited_us);
+	/*
+	 * A clean transfer runs once per table load, which during a curve
+	 * animation is every frame on every pipe: it is a debug line.  A
+	 * transfer that did not complete or raised an error is not, and is
+	 * rate limited only so a fault that repeats cannot flood the log.
+	 */
+	if (ret || err)
+		DPU_ERROR_RATELIMITED("ctl%u: %u dwords from iova %#llx -> %s (status %#x err %#x after %d us)\n",
+				      ctl_index, dwords, rdma->buf.iova,
+				      ret ? "NO COMPLETION" : "complete",
+				      status, err, (int)waited_us);
+	else
+		DPU_DEBUG_DRIVER("ctl%u: %u dwords from iova %#llx -> complete (status %#x err %#x after %d us)\n",
+				 ctl_index, dwords, rdma->buf.iova,
+				 status, err, (int)waited_us);
 
 	if (!ret && (err & REG_DMA_ERROR_MASK))
 		ret = -EIO;
@@ -637,6 +649,29 @@ int dpu_reg_dma_kick_off(struct dpu_kms *dpu_kms, struct dpu_reg_dma *rdma,
 
 /* how many table differences a load's report names before it says "..." */
 #define DPU_VIG_IGC_REPORT_MAX		8
+
+/*
+ * How often a pipe's routine reloads are summarised at info level.  A
+ * compositor that animates a curve (a brightness or tone-mapping
+ * transition) sends a new table every frame, and a per-load report at
+ * info level is then hundreds of lines a second.
+ */
+#define DPU_VIG_IGC_SUMMARY_MS		5000
+
+/*
+ * A load's report at info level when it carries information -- a fresh
+ * port that can testify, a failed kick-off, an enable that did not take,
+ * an unknown bank -- rate limited so a fault that repeats every frame
+ * cannot flood the log; at debug level otherwise.
+ */
+#define DPU_VIG_IGC_REPORT(loud, fmt, ...)					\
+	do {									\
+		if (loud)							\
+			printk_ratelimited(KERN_INFO "[drm] " fmt,		\
+					   ##__VA_ARGS__);			\
+		else								\
+			DPU_DEBUG_DRIVER(fmt, ##__VA_ARGS__);			\
+	} while (0)
 
 /*
  * 🔴 EVERY CHANNEL'S RUN IS CLOSED BY ITS OWN ENDPOINT WRITE -- or its last word is lost.
@@ -1553,6 +1588,7 @@ int dpu_reg_dma_program_sspp_igc(struct dpu_kms *dpu_kms, struct dpu_reg_dma *rd
 		 * first enable, which is what makes it a witness at all.
 		 */
 		bool port_dark = !fresh;
+		bool loud;
 		int i;
 
 		/* everything that does not move the index, first */
@@ -1578,7 +1614,18 @@ int dpu_reg_dma_program_sspp_igc(struct dpu_kms *dpu_kms, struct dpu_reg_dma *rd
 		}
 		DPU_REG_WRITE(hw, cpu_off + DPU_VIG_IGC_INDEX, index_after);
 
-		DRM_INFO("colorop: %s inverse gamma ctl%d | opmode %#x -> wrote %#x under keep-mask %#x -> read %#x (%s) | index %#x | dword %d of each channel: expected %#x %#x %#x read %#x %#x %#x -- %s | endpoint: wrote %#x %#x %#x read %#x %#x %#x -- %s | kick_off %d | bank: %s -> showing %u | program %d\n",
+		/*
+		 * What makes a load worth a line at info level.  The endpoint
+		 * is NOT among them: it has never landed on this part (above),
+		 * so "endpoint did not land" is every load's state, not news.
+		 * A dark port's UNVERIFIABLE is every reload's state too.  A
+		 * fresh port happens once a pipe per power-up and is the one
+		 * load whose table the read-back can judge.
+		 */
+		loud = !port_dark || ret || !known ||
+		       !(opmode_after & DPU_VIG_IGC_LUT_ENABLE);
+
+		DPU_VIG_IGC_REPORT(loud, "colorop: %s inverse gamma ctl%d | opmode %#x -> wrote %#x under keep-mask %#x -> read %#x (%s) | index %#x | dword %d of each channel: expected %#x %#x %#x read %#x %#x %#x -- %s | endpoint: wrote %#x %#x %#x read %#x %#x %#x -- %s | kick_off %d | bank: %s -> showing %u | program %d\n",
 			 sspp->cap->name, ctl->idx - CTL_0,
 			 orig_opmode, enable_val, DPU_VIG_IGC_OP_MASK, opmode_after,
 			 (opmode_after & DPU_VIG_IGC_LUT_ENABLE) ? "INVERSE GAMMA ON"
@@ -1606,9 +1653,9 @@ int dpu_reg_dma_program_sspp_igc(struct dpu_kms *dpu_kms, struct dpu_reg_dma *rd
 		 * A dark port is not compared at all -- 384 zeros say nothing.
 		 */
 		if (port_dark) {
-			DRM_INFO("colorop: %s inverse gamma table | before the load, dword %d read %#x %#x %#x | the port was dark before the load: this block has been enabled since the display last powered up and the read-back cannot see the table -- UNVERIFIABLE, judge it by the pixels\n",
-				 sspp->cap->name, DPU_VIG_IGC_PROBE_INDEX,
-				 before[0], before[1], before[2]);
+			DPU_VIG_IGC_REPORT(loud, "colorop: %s inverse gamma table | before the load, dword %d read %#x %#x %#x | the port was dark before the load: this block has been enabled since the display last powered up and the read-back cannot see the table -- UNVERIFIABLE, judge it by the pixels\n",
+					   sspp->cap->name, DPU_VIG_IGC_PROBE_INDEX,
+					   before[0], before[1], before[2]);
 		} else {
 			u32 as_written = 0, top_ok = 0, n_bad = 0;
 			char diffs[DPU_VIG_IGC_REPORT_MAX * 48];
@@ -1641,6 +1688,30 @@ int dpu_reg_dma_program_sspp_igc(struct dpu_kms *dpu_kms, struct dpu_reg_dma *rd
 				 top_ok, DPU_VIG_IGC_CHANNELS * 8, n_bad,
 				 n_bad ? ": " : "", diffs,
 				 n_bad > DPU_VIG_IGC_REPORT_MAX ? "; ..." : "");
+		}
+
+		/*
+		 * The routine reloads the lines above leave at debug level still
+		 * leave a trace at info level: one line a pipe at most every
+		 * DPU_VIG_IGC_SUMMARY_MS, counting them, so a compositor sending
+		 * a new curve every frame stays visible without flooding the log.
+		 */
+		if (!loud) {
+			unsigned long *at = &dpu_kms->colorop_igc_summary_at[sspp->idx];
+			u32 *n = &dpu_kms->colorop_igc_reloads[sspp->idx];
+
+			(*n)++;
+			if (!*at || time_after_eq(jiffies, *at +
+						  msecs_to_jiffies(DPU_VIG_IGC_SUMMARY_MS))) {
+				DRM_INFO("colorop: %s inverse gamma summary | %u routine reload(s) in the %u ms since %s | the last: dword %d %#x %#x %#x, endpoint %#x %#x %#x, kick_off %d, showing %u, TABLE UNVERIFIABLE\n",
+					 sspp->cap->name, *n,
+					 *at ? jiffies_to_msecs(jiffies - *at) : 0,
+					 *at ? "the last summary" : "boot (the first summary)",
+					 DPU_VIG_IGC_PROBE_INDEX, want[0], want[1], want[2],
+					 last[0], last[1], last[2], ret, bank);
+				*n = 0;
+				*at = jiffies | 1;	/* 0 means "never" */
+			}
 		}
 	}
 

@@ -149,6 +149,11 @@ struct dpu_kms {
 	 * id and the DPU_PLANE_IGC_* flags of the inverse-gamma table last
 	 * loaded: the pair a plane state's @pipeline_igc_id and
 	 * @pipeline_igc_flags are compared against.
+	 *
+	 * @colorop_igc_reloads and @colorop_igc_summary_at keep the per-pipe
+	 * summary of routine inverse-gamma reloads, whose own reports are at
+	 * debug level: the loads counted since the last summary line, and when
+	 * (jiffies, 0 never) that line was printed.
 	 */
 	struct dpu_reg_dma colorop_rdma;
 	u32 colorop_igc_on;
@@ -157,6 +162,8 @@ struct dpu_kms {
 	u32 colorop_igc_bank1;
 	u32 colorop_igc_lut_id[SSPP_MAX];
 	u8 colorop_igc_lut_flags[SSPP_MAX];
+	u32 colorop_igc_reloads[SSPP_MAX];
+	unsigned long colorop_igc_summary_at[SSPP_MAX];
 	u64 colorop_gamut_lut_id[SSPP_MAX];
 	u64 colorop_gamut_failed_id[SSPP_MAX];
 	unsigned long colorop_gamut_retry_at[SSPP_MAX];
