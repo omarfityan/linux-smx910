@@ -451,6 +451,7 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	struct iris_buffer *buf = to_iris_buffer(vbuf);
 	struct vb2_buffer *vb2 = &vbuf->vb2_buf;
 	u64 cur_buf_ns, delta_ns;
+	bool fps_window_closed = false;
 	struct vb2_queue *q;
 	int ret;
 
@@ -480,10 +481,19 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 			inst->frame_rate = clamp_t(u32, inst->frame_counter, DEFAULT_FPS,
 						   MAXIMUM_FPS);
 			inst->frame_counter = 0;
+			fps_window_closed = true;
 		}
 	}
 
 	iris_scale_power(inst);
+
+	if (fps_window_closed)
+		dev_info(inst->core->dev,
+			 "clock request: frame_rate %u super_block %llu min_freq %llu core_freq %llu\n",
+			 inst->frame_rate,
+			 (unsigned long long)inst->fw_caps[SUPER_BLOCK].value,
+			 (unsigned long long)inst->power.min_freq,
+			 (unsigned long long)inst->core->power.clk_freq);
 
 	return iris_queue_buffer(inst, buf);
 }
