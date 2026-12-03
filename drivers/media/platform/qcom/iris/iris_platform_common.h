@@ -253,6 +253,13 @@ struct iris_platform_data {
 	u32 hw_response_timeout;
 	struct ubwc_config_data *ubwc_config;
 	u32 num_vpp_pipe;
+	/*
+	 * AV1 decode multi-pipe VPP overhead in 1/1000 of the VPP cycles, for
+	 * streams with 128x128 and with 64x64 superblocks. Zero keeps the
+	 * generic 1.059 multi-pipe overhead.
+	 */
+	u32 av1_dec_vpp_overhead_sb128;
+	u32 av1_dec_vpp_overhead_sb64;
 	bool no_aon;
 	u32 max_session_count;
 	/* max number of macroblocks per frame supported */

@@ -411,6 +411,7 @@ void iris_vpu35_vpu4x_program_bootup_registers(struct iris_core *core)
 
 u64 iris_vpu3x_vpu4x_calculate_frequency(struct iris_inst *inst, size_t data_size)
 {
+	const struct iris_platform_data *pdata = inst->core->iris_platform_data;
 	struct platform_inst_caps *caps = inst->core->iris_platform_data->inst_caps;
 	struct v4l2_format *inp_f = inst->fmt_src;
 	u32 height, width, mbs_per_second, mbpf;
@@ -431,9 +432,23 @@ u64 iris_vpu3x_vpu4x_calculate_frequency(struct iris_inst *inst, size_t data_siz
 	/* 21 / 20 is minimum overhead factor */
 	vpp_cycles += max(div_u64(vpp_cycles, 20), fw_vpp_cycles);
 
-	/* 1.059 is multi-pipe overhead */
-	if (inst->fw_caps[PIPE].value > 1)
-		vpp_cycles += div_u64(vpp_cycles * 59, 1000);
+	if (inst->fw_caps[PIPE].value > 1) {
+		u32 overhead = 59;	/* 1.059 is multi-pipe overhead */
+
+		/*
+		 * AV1 decode: additional VPP cycles are required for bitstreams
+		 * with 128x128 superblocks and non-recommended tile settings.
+		 * Recommended tiles: 1080P_V2XH1, UHD_V2X2, 8KUHD_V8X2;
+		 * non-recommended: 1080P_V4XH2_V4X1, UHD_V8X4_V8X1, 8KUHD_V8X8_V8X1.
+		 */
+		if (inst->domain == DECODER && inst->codec == V4L2_PIX_FMT_AV1 &&
+		    pdata->av1_dec_vpp_overhead_sb64)
+			overhead = inst->fw_caps[SUPER_BLOCK].value ?
+				   pdata->av1_dec_vpp_overhead_sb128 :
+				   pdata->av1_dec_vpp_overhead_sb64;
+
+		vpp_cycles += div_u64(vpp_cycles * overhead, 1000);
+	}
 
 	/* 1.05 is VPP FW overhead */
 	if (inst->fw_caps[STAGE].value == STAGE_2)
