@@ -409,6 +409,34 @@ void iris_vpu35_vpu4x_program_bootup_registers(struct iris_core *core)
 	writel(0x1, core->reg_base + WRAPPER_IRIS_VCODEC_VPU_WRAPPER_SPARE_0);
 }
 
+/*
+ * Rate used to scale the core clock for an instance.
+ *
+ * A decoder's frame_rate is the input queuing rate measured over the last
+ * window of at least one second. The client queues input only as fast as
+ * output is returned, so the measured rate follows what the current clock
+ * delivers, and a clock derived from it alone can stay below the operating
+ * point the stream needs. As in the vendor driver, a non-realtime session
+ * whose input rate exceeds the default rate is clocked for that rate plus
+ * 1/16, so that the hardware runs a little faster than the client queues.
+ * There is no session priority control, so every decode session is
+ * non-realtime, the vendor driver's default.
+ *
+ * The result is capped at MAXIMUM_FPS, the initial "no estimate yet" value.
+ * Encoder sessions are clocked at the frame rate set by the client.
+ * inst->frame_rate itself is not modified: the firmware and the load
+ * admission check use the measured rate.
+ */
+u32 iris_vpu_clock_fps(struct iris_inst *inst)
+{
+	u32 fps = inst->frame_rate;
+
+	if (inst->domain == DECODER && fps > DEFAULT_FPS)
+		fps = min_t(u32, fps + fps / 16, MAXIMUM_FPS);
+
+	return fps;
+}
+
 u64 iris_vpu3x_vpu4x_calculate_frequency(struct iris_inst *inst, size_t data_size)
 {
 	const struct iris_platform_data *pdata = inst->core->iris_platform_data;
@@ -417,7 +445,7 @@ u64 iris_vpu3x_vpu4x_calculate_frequency(struct iris_inst *inst, size_t data_siz
 	u32 height, width, mbs_per_second, mbpf;
 	u64 fw_cycles, fw_vpp_cycles;
 	u64 vsp_cycles, vpp_cycles;
-	u32 fps = inst->frame_rate;
+	u32 fps = iris_vpu_clock_fps(inst);
 
 	width = max(inp_f->fmt.pix_mp.width, inst->crop.width);
 	height = max(inp_f->fmt.pix_mp.height, inst->crop.height);
