@@ -16,6 +16,14 @@
 
 #define DEFAULT_CODEC_ALIGNMENT 16
 
+/*
+ * A gap in input queueing longer than this restarts the frame rate window
+ * (see iris_vdec_qbuf()). Queueing a 30 fps or faster stream, even in
+ * bursts, leaves much shorter gaps; a pause, a seek or a starved source
+ * leaves longer ones.
+ */
+#define IRIS_FPS_WINDOW_GAP_NS	(250 * NSEC_PER_MSEC)
+
 int iris_vdec_inst_init(struct iris_inst *inst)
 {
 	struct iris_core *core = inst->core;
@@ -407,6 +415,7 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
 		return ret;
 
 	inst->frame_counter = 0;
+	inst->frame_rate_held = false;
 
 	return iris_process_streamon_input(inst);
 }
@@ -470,6 +479,25 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	if (buf->type == BUF_INPUT) {
 		cur_buf_ns = ktime_get_ns();
 
+		/*
+		 * The rate is the number of input buffers queued in a window of
+		 * at least one second. After a gap in queueing (a pause, a seek,
+		 * a starved source), the next buffer would close a window that
+		 * holds only the buffers queued before the gap, and the rate
+		 * would read far below the stream's. The clock follows this
+		 * rate and the client queues no faster than the clock decodes,
+		 * so a low reading can hold itself. Drop such a partial window
+		 * and keep the previous rate until a full window is measured.
+		 * At most one window is dropped per measured rate, so a stream
+		 * slower than the gap is still measured, and clamped, as before.
+		 */
+		if (inst->frame_counter && !inst->frame_rate_held &&
+		    cur_buf_ns - inst->last_qbuf_ns > IRIS_FPS_WINDOW_GAP_NS) {
+			inst->frame_counter = 0;
+			inst->frame_rate_held = true;
+		}
+		inst->last_qbuf_ns = cur_buf_ns;
+
 		if (!inst->frame_counter)
 			inst->last_buf_ns = cur_buf_ns;
 
@@ -480,6 +508,7 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 			inst->frame_rate = clamp_t(u32, inst->frame_counter, DEFAULT_FPS,
 						   MAXIMUM_FPS);
 			inst->frame_counter = 0;
+			inst->frame_rate_held = false;
 		}
 	}
 
